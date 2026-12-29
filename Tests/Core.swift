@@ -401,4 +401,5 @@ func benchmark(_ root: URL) throws {
     }
     var usage = rusage()
     if getrusage(RUSAGE_SELF, &usage) == 0 { print("Process peak RSS \(usage.ru_maxrss) bytes") }
+    plotBenchmark(a)
 }

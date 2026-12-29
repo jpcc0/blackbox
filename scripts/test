@@ -1,0 +1,19 @@
+#!/bin/bash
+source "$(dirname "$0")/env"
+stage=$(mktemp -d "$PWD/.build/test.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+export BLACKBOX_HOME="$stage/home"
+opt=-Onone
+if [[ ${1:-} == --collector ]]; then
+    ./collector/test -race
+    export BLACKBOX_TEST_COLLECTOR="$stage/collector"
+    export GOCACHE="$PWD/.build/pi/cache" GOMODCACHE="$PWD/.build/pi/mod" GOTOOLCHAIN=local
+    (cd collector && go build -mod=readonly -o "$BLACKBOX_TEST_COLLECTOR" .)
+fi
+if [[ ${1:-} == --benchmark ]]; then opt=-O; fi
+swiftc -j 5 -swift-version 5 -D TESTS "$opt" -module-cache-path "$CLANG_MODULE_CACHE_PATH" Sources/*.swift Tests/*.swift -o "$stage/test"
+"$stage/test" "${1:-}"
+if [[ ${1:-} != --benchmark ]]; then
+    "$stage/test" --record
+    "$stage/test" --reopen
+fi
