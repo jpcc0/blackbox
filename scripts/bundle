@@ -1,0 +1,52 @@
+#!/bin/bash
+set -eu
+if [[ "$(uname -s)" != Darwin ]]; then
+    echo 'Build Blackbox on a Mac with macOS 13 or newer and Apple Command Line Tools.' >&2
+    exit 1
+fi
+source "$(dirname "$0")/env"
+os_version=$(sw_vers -productVersion)
+if [[ ${os_version%%.*} -lt 13 ]]; then
+    echo "macOS $os_version detected. Use macOS 13 or newer." >&2
+    exit 1
+fi
+for tool in xcrun swiftc swift iconutil codesign plutil lipo; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "Missing $tool. Install Apple Command Line Tools with xcode-select --install and rerun." >&2
+        exit 1
+    fi
+done
+if ! sdk=$(xcrun --sdk macosx --show-sdk-version) || ! compiler=$(swiftc --version); then
+    echo 'Install Apple Command Line Tools with xcode-select --install or repair the active Xcode toolchain.' >&2
+    exit 1
+fi
+if [[ ${sdk%%.*} -lt 13 ]] || ! awk '/Swift version/ {
+    split($4, v, "."); ready = v[1] > 5 || (v[1] == 5 && v[2] >= 8)
+} END {exit !ready}' <<< "$compiler"; then
+    echo 'Update Apple Command Line Tools or Xcode to provide Swift 5.8+ and macOS SDK 13+.' >&2
+    exit 1
+fi
+echo "Building Blackbox for $(uname -m) with macOS SDK $sdk"
+# No vendored or registry dependencies. Always build from the current checkout.
+./scripts/build -O
+stage=$(mktemp -d .build/bundle.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Blackbox.app"
+contents="$app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp .build/Blackbox "$contents/MacOS/Blackbox"
+cp Tests/Fixtures/portpilot.events.ndjson "$contents/Resources/"
+swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" scripts/Icon.swift "$stage/Blackbox.iconset"
+iconutil -c icns "$stage/Blackbox.iconset" -o "$contents/Resources/Blackbox.icns"
+cp scripts/Info.plist.in "$contents/Info.plist"
+plutil -lint "$contents/Info.plist"
+lipo "$contents/MacOS/Blackbox" -verify_arch "$(uname -m)"
+if [[ -n "${SIGN_IDENTITY:-}" && "$SIGN_IDENTITY" != "-" ]]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$app"
+else
+    codesign --force --sign - "$app"
+fi
+codesign --verify --strict --verbose=2 "$app"
+if [[ -e .build/Blackbox.app ]]; then mv .build/Blackbox.app "$stage/prior.app"; fi
+mv "$app" .build/Blackbox.app
+echo 'Verified .build/Blackbox.app'

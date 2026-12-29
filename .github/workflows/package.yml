@@ -20,7 +20,7 @@ jobs:
           (cd dist && shasum -a 256 -c *.sha256)
           ditto -x -k dist/Blackbox-*.zip .build/check
           codesign --verify --strict --verbose=2 .build/check/Blackbox.app
-          lipo -verify_arch arm64 .build/check/Blackbox.app/Contents/MacOS/Blackbox
+          lipo .build/check/Blackbox.app/Contents/MacOS/Blackbox -verify_arch arm64
       - name: Attach the ad-hoc signed ZIP and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

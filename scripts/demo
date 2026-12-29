@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+app=.build/Blackbox.app
+if [[ ! -x "$app/Contents/MacOS/Blackbox" ]] ||
+   [[ -n "$(find Sources scripts/Info.plist.in scripts/Icon.swift Tests/Fixtures/portpilot.events.ndjson -newer "$app" -print -quit)" ]] ||
+   ! codesign --verify --strict "$app"; then
+    ./scripts/bundle
+fi
+mkdir -p .build/demo
+open -n --env "BLACKBOX_HOME=${BLACKBOX_HOME:-$PWD/.build/demo}" "$app" --args --demo

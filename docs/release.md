@@ -9,7 +9,7 @@ Run these commands in a clean checkout on Apple Silicon. The app uses the instal
 verification=$(mktemp -d .build/check.XXXXXX)
 ditto -x -k dist/Blackbox-1.0.0.zip "$verification"
 codesign --verify --strict --verbose=2 "$verification/Blackbox.app"
-lipo -verify_arch arm64 "$verification/Blackbox.app/Contents/MacOS/Blackbox"
+lipo "$verification/Blackbox.app/Contents/MacOS/Blackbox" -verify_arch arm64
 open -n "$verification/Blackbox.app"
 ```
 

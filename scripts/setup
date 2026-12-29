@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+./scripts/bundle
+if [[ -n "${BLACKBOX_HOME:-}" ]]; then
+    open --env "BLACKBOX_HOME=$BLACKBOX_HOME" .build/Blackbox.app
+else
+    open .build/Blackbox.app
+fi
