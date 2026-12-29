@@ -1,0 +1,12 @@
+#!/bin/bash
+source "$(dirname "$0")/env"
+stage=$(mktemp -d "$PWD/.build/media.XXXXXX")
+export BLACKBOX_HOME="$stage/home"
+swiftc -j 5 -swift-version 5 -D MEDIA Sources/*.swift Tests/Media.swift -o "$stage/capture"
+echo "$stage"
+"$stage/capture" "$stage" "${1:-}"
+if [[ ${1:-} == --inspect ]]; then exit; fi
+mkdir -p docs/media
+for name in replay incident live setup; do cp "$stage/stills/$name.png" "docs/media/$name.png"; done
+./scripts/animate "$stage/incident" docs/media/blackbox.gif
+./scripts/animate "$stage/connect" docs/media/connect.gif
