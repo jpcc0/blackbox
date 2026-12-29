@@ -1,0 +1,15 @@
+#!/bin/bash
+# Encode an app-only PNG sequence. A stable palette avoids flicker on hairlines.
+set -eu
+if [[ $# -ne 2 || ! -f "$1/0000.png" ]]; then
+    echo 'Usage: ./scripts/animate FRAME_DIRECTORY OUTPUT.gif  (start at 0000.png)' >&2
+    exit 64
+fi
+if ! command -v ffmpeg >/dev/null; then
+    echo 'To generate documentation GIFs, install ffmpeg with the palettegen and paletteuse filters.' >&2
+    exit 69
+fi
+mkdir -p "$(dirname "$2")"
+ffmpeg -v error -nostdin -y -framerate 10 -start_number 0 -i "$1/%04d.png" \
+    -filter_complex '[0:v]scale=1120:-1:flags=lanczos,split[colors][frames];[colors]palettegen=stats_mode=full[palette];[frames][palette]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[output]' \
+    -map '[output]' -an -map_metadata -1 -gifflags +offsetting+transdiff -loop 0 "$2"
