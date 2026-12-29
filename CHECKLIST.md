@@ -4,5 +4,5 @@
 - [x] Add parsers, serial and network transports, Pi agent and explicit PortPilot import.
 - [x] Wire capture, incident windows, health, timeline, comparison, library, settings and exports.
 - [x] Exercise recovery, adapter fixtures, privacy, round trips and a million-sample workload.
-- [ ] Inspect native views, record media, document operation, package and test a fresh checkout.
-- [ ] Audit the staged release, push and verify GitHub.
+- [x] Inspect native views, record media, document operation, package and test a fresh checkout.
+- [x] Audit the staged release, push and verify GitHub.
