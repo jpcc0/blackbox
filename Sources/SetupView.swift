@@ -446,7 +446,7 @@ private struct SignalPreview: View {
                 Text(status).fontWeight(.medium)
                 Spacer(minLength: 0)
                 if model.count > 0 {
-                    Text("\(model.count) samples").monospacedDigit().foregroundColor(.secondary)
+                    Text(model.count == 1 ? "1 sample" : "\(model.count) samples").monospacedDigit().foregroundColor(.secondary)
                 }
             }.foregroundColor(late || !model.error.isEmpty ? .orange : setupAccent)
             if !model.error.isEmpty {
