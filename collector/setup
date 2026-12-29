@@ -1,0 +1,75 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+. ./ssh-common
+usage() {
+    echo 'Usage: ./collector/setup bench-pi [--service [--serial /dev/ttyUSB0 --baud 115200]]' >&2
+    exit 2
+}
+service=no
+serial=
+baud=115200
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --service) service=yes ;;
+        --serial) [ "$#" -ge 2 ] || usage; serial=$2; shift ;;
+        --baud) [ "$#" -ge 2 ] || usage; baud=$2; shift ;;
+        *) usage ;;
+    esac
+    shift
+done
+arguments=
+if [ -n "$serial" ]; then
+    [ "$service" = yes ] || usage
+    case "$serial" in
+        *[!A-Za-z0-9/]*) usage ;;
+    esac
+    printf '%s\n' "$serial" | grep -Eq '^/dev/tty(USB|ACM|AMA)[0-9]{1,5}$' || usage
+    case "$baud" in
+        4800|9600|19200|38400|57600|115200|230400) ;;
+        *) usage ;;
+    esac
+    arguments=" --serial $serial --baud $baud"
+    echo "Opening $serial may reset a connected board. Use a dedicated free port." >&2
+fi
+./build
+remote 'set -eu
+    test "$(uname -sm)" = "Linux aarch64" || { echo "Expected Linux aarch64." >&2; exit 1; }
+    umask 077
+    mkdir -p "$HOME/.local/bin"
+    cd "$HOME/.local/bin"
+    file=$(mktemp .blackbox-pi.XXXXXX)
+    trap "rm -f -- $file" EXIT
+    cat > "$file"
+    chmod 700 "$file"
+    "./$file" version >/dev/null
+    mv -fT "$file" blackbox-pi
+    ./blackbox-pi health' < ../.build/pi/bin/blackbox-pi
+if [ "$service" = yes ]; then
+    remote 'set -eu
+        umask 077
+        mkdir -p "$HOME/.config/systemd/user"
+        cd "$HOME/.config/systemd/user"
+        file=$(mktemp .blackbox-pi.XXXXXX)
+        trap "rm -f -- $file" EXIT
+        cat > "$file"
+        mv -fT "$file" blackbox-pi.service
+        systemctl --user daemon-reload
+        systemctl --user enable blackbox-pi.service
+        systemctl --user restart blackbox-pi.service
+        systemctl --user is-active blackbox-pi.service' <<UNIT
+[Unit]
+Description=Blackbox local telemetry spool
+
+[Service]
+ExecStart=%h/.local/bin/blackbox-pi serve$arguments
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+UNIT
+fi
+echo "Add a Raspberry Pi source in Blackbox using the SSH alias $host."

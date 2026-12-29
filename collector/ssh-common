@@ -1,0 +1,9 @@
+# Shared by setup and control. Only a simple configured alias enters argv.
+case "${1-}" in
+    ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) echo "Specify one SSH host alias, for example bench-pi." >&2; exit 2 ;;
+esac
+host=$1
+shift
+remote() {
+    ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes -o ForwardAgent=no -o ConnectTimeout=10 -- "$host" "$@"
+}

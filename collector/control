@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+. ./ssh-common
+case "${1-}" in
+    start) remote 'systemctl --user start blackbox-pi.service' ;;
+    stop) remote 'systemctl --user stop blackbox-pi.service' ;;
+    health) remote '.local/bin/blackbox-pi health' ;;
+    uninstall)
+        remote 'set -eu
+            unit="$HOME/.config/systemd/user/blackbox-pi.service"
+            if [ -f "$unit" ]; then
+                systemctl --user disable --now blackbox-pi.service
+                rm -f -- "$unit"
+                systemctl --user daemon-reload
+            fi
+            rm -f -- "$HOME/.local/bin/blackbox-pi"
+            echo "Collector removed. Retained spool in ~/.local/state/blackbox-pi."'
+        ;;
+    *) echo "Usage: ./collector/control bench-pi health|start|stop|uninstall" >&2; exit 2 ;;
+esac

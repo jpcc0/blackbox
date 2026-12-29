@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+command -v go >/dev/null || { echo 'Install Go 1.22 or newer to build the optional Pi collector.' >&2; exit 1; }
+base="$PWD/../.build/pi"
+mkdir -p "$base/cache" "$base/mod" "$base/tmp" "$base/bin"
+export GOCACHE="$base/cache" GOMODCACHE="$base/mod" TMPDIR="$base/tmp" GOTOOLCHAIN=local
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -mod=readonly -ldflags="-s -w -buildid=" -o "$base/bin/blackbox-pi" .

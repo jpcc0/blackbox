@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+./build
+base="$PWD/../.build/pi"
+export GOCACHE="$base/cache" GOMODCACHE="$base/mod" TMPDIR="$base/tmp" GOTOOLCHAIN=local
+go test -count=1 -timeout=45s -mod=readonly "$@" .
