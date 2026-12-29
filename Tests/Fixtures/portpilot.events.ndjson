@@ -1,0 +1,2 @@
+{"v":1,"id":"0dc0ffbb-4dcd-403a-b4f9-9528a0641861","utc":"2026-01-15T12:00:42.000Z","source":"portpilot","event":"disconnected","device":"device-01","classes":["serial"]}
+{"v":1,"id":"7c29c847-e827-44e0-9616-70e6aa29017d","utc":"2026-01-15T12:00:45.000Z","source":"portpilot","event":"connected","device":"device-01","classes":["serial"]}
