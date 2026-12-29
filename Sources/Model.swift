@@ -25,6 +25,8 @@ struct Frame {
     var flags: String = ""
     var raw: Data? = nil
     var calibration: String = "1"
+    var inferredReceive: Double? = nil
+    var missingFields: [String] = []
 }
 
 struct Channel: Codable, Hashable {
@@ -43,6 +45,7 @@ struct Mark: Codable, Identifiable {
     var source = ""
     var end: Double? = nil
     var utc: String? = nil
+    var channel: String? = nil
 }
 
 struct Annotations: Codable {

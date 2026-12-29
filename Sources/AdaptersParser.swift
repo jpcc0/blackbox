@@ -315,6 +315,7 @@ final class SensorParser {
                 if expected.count < 256 { expected.formUnion(present) }
             }
             guard expected.count <= 256, priorTypes.count <= 256 else { throw Problem("Source schema exceeded 256 fields. Map specific fields.") }
+            frame.missingFields = missing
             if !missing.isEmpty { frame.flag("missing: " + missing.prefix(8).joined(separator: ", ")) }
         }
         count += 1

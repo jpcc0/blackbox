@@ -167,6 +167,11 @@ struct SharePlan {
             let usb = raw.kind == "usb"
             var m = Mark(time: max(range.lowerBound, raw.time), title: publicKind(raw),
                          kind: known.contains(raw.kind) ? raw.kind : "note", source: usb ? "USB" : alias)
+            if let name = raw.channel {
+                guard let c = channels.first(where:{ $0.source == raw.source && $0.name == name }) else { continue }
+                let repeated = channels.contains { $0.source == c.source && $0.id != c.id && safeField($0) == safeField(c) }
+                m.channel = repeated ? safeField(c)+" "+String(c.id) : safeField(c)
+            }
             if interval || raw.end != nil { m.end = max(m.time, min(end, range.upperBound)) }
             if usb, let original = raw.utc, let date = iso.date(from: original) { m.utc = utcString(date) }
             marks.append(m)
@@ -254,7 +259,7 @@ struct SharePlan {
                             category: title, start_utc: utcString(recording.info.utc), basis: basis))
         for m in marks {
             let usb = m.kind == "usb"
-            try append(ShareRow(record: "event", elapsed_s: m.time, end_s: m.end, source: m.source,
+            try append(ShareRow(record: "event", elapsed_s: m.time, end_s: m.end, source: m.source, channel: m.channel,
                                 category: m.title, uncertainty_s: usb ? recording.annotations.usbUncertainty : nil,
                                 alignment_s: usb ? recording.annotations.usbOffset : nil, start_utc: m.utc))
         }

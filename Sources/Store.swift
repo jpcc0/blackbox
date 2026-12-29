@@ -45,7 +45,11 @@ func digest(_ url: URL) throws -> String {
     let file = try FileHandle(forReadingFrom:url)
     defer { try? file.close() }
     var hash = SHA256()
-    while let chunk = try file.read(upToCount:1048576), !chunk.isEmpty { hash.update(data:chunk) }
+    while try autoreleasepool(invoking: {
+        guard let chunk = try file.read(upToCount:1048576), !chunk.isEmpty else { return false }
+        hash.update(data:chunk)
+        return true
+    }) {}
     return hash.finalize().map { String(format:"%02x",$0) }.joined()
 }
 
@@ -72,9 +76,33 @@ final class Archive {
     private var insert: Statement?
     private var active = false
     private var pending = 0
+    // Live overview reads only bins touched by the latest committed batch.
+    private struct Bin { var low, high, first, last: Double }
+    private var bins: [Int:[Int:Bin]] = [:]
+    var summarizeLive = false
+    private func mergeBins() throws {
+        guard !bins.isEmpty else { return }
+        let q = try Statement(db,"""
+        INSERT INTO levels VALUES(?,?,?,?,?,?,?) ON CONFLICT(c,step,bin) DO UPDATE SET
+          low=min(low,excluded.low),high=max(high,excluded.high),
+          first=min(first,excluded.first),last=max(last,excluded.last)
+        """)
+        for (id, values) in bins {
+            for (second, v) in values {
+                for step in [1,60] {
+                    sqlite3_reset(q.p)
+                    q.bind(1,Double(id)); q.bind(2,Double(step)); q.bind(3,Double(second/step))
+                    q.bind(4,v.low); q.bind(5,v.high); q.bind(6,v.first); q.bind(7,v.last)
+                    _ = try q.next()
+                }
+            }
+        }
+        bins.removeAll(keepingCapacity:true)
+    }
     private var map: [String:Channel] = [:]
     private var last: [String:(Int64,Double)] = [:]
-    private var lastFlag: [String:String] = [:]
+    private var invalidFixes = [String:Int]()
+    private var missingFields = [String:[String:Int]]()
     private var nextDiskCheck = 0.0
     var space: (URL) -> Int64 = { url in
         (try? url.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity).map(Int64.init) ?? Int64.max
@@ -128,7 +156,10 @@ final class Archive {
                 info.state = "Damaged • verify evidence"
                 info.marks.append(Mark(time:0,title:"Checksum mismatch • data uncertain",kind:"gap",end:info.duration))
             }
-            guard info.duration.isFinite, info.duration >= 0, info.duration < 1e10,
+            guard info.version == 1, info.duration.isFinite, info.duration >= 0, info.duration < 1e10,
+                  info.channels.count <= 2048, annotations.offsets.values.allSatisfy({abs($0) <= 86400}),
+                  abs(annotations.usbOffset) <= 86400, info.channels.allSatisfy({$0.id > 0}),
+                  (info.marks+annotations.marks).allSatisfy({abs($0.time) < 1e11 && abs($0.end ?? 0) < 1e11}),
                   Set(info.channels.map(\.id)).count == info.channels.count else { throw Problem("Invalid channel manifest") }
         }
     }
@@ -144,13 +175,13 @@ final class Archive {
         spaceWarning = available < 1024*1024*1024
         if available < 128*1024*1024 { throw Problem("Low disk space • recording stopped. Free space before restarting.") }
     }
-    func add(_ f: Frame) throws {
+    func add(_ f: Frame, inferSequence: Bool = true) throws {
         guard let s = insert else { throw Problem("Playback is read-only") }
         if !active {
             if monotonic() >= nextDiskCheck { try checkSpace(); nextDiskCheck = monotonic()+2 }
             try sql("BEGIN IMMEDIATE"); active = true
         }
-        let t = f.time ?? f.received-info.anchor
+        let t = f.time ?? (f.inferredReceive ?? f.received)-info.anchor
         guard t.isFinite, (0..<1e10).contains(t) else { info.dropped += 1; return }
         var added = false
         func item(_ name: String, _ value: Double?, _ label: String?) throws {
@@ -173,27 +204,49 @@ final class Archive {
             s.bind(4,value); s.bind(5,label); s.bind(6,f.stamp); s.bind(7,f.stampUnit)
             s.bind(8,f.received); s.bind(9,f.uncertainty); s.bind(10,f.flags); s.bind(11,f.raw)
             _ = try s.next()
-            if sqlite3_changes(db) == 1 { added = true; info.count += 1 }
+            if sqlite3_changes(db) == 1 {
+                added = true; info.count += 1
+                if summarizeLive, let v = value, v.isFinite {
+                    let second = Int(t)
+                    let b = bins[id]?[second] ?? Bin(low:v,high:v,first:t,last:t)
+                    bins[id,default:[:]][second] = Bin(low:min(v,b.low),high:max(v,b.high),first:min(t,b.first),last:max(t,b.last))
+                }
+            }
         }
         for (name,y) in f.values { try item(name,y,nil) }
         for (name,text) in f.labels { try item(name,nil,text) }
         guard added else { info.duplicates += 1; return }
-        if let (seq,previous) = last[f.source] {
+        if inferSequence, let (seq,previous) = last[f.source] {
             if f.seq <= seq || t < previous { info.late += 1 }
             if f.seq > seq, f.seq &- seq > 1 {
                 let n = Int(clamping:f.seq &- seq &- 1)
                 info.missing = info.missing &+ n
-                info.marks.append(Mark(time:previous,title:"Sequence gap • \(n) missing",kind:"gap",source:f.source,end:t))
+                info.marks.append(Mark(time:previous.nextUp,title:"Sequence gap • \(n) missing",kind:"gap",source:f.source,end:t))
             }
         }
         if f.seq >= (last[f.source]?.0 ?? Int64.min) { last[f.source] = (f.seq,t) }
-        if f.flags != lastFlag[f.source] {
-            if f.flags.lowercased().contains("invalid fix") {
+        if inferSequence && f.flags.contains("clock discontinuity") {
+            info.marks.append(Mark(time:t,title:"Source clock discontinuity",kind:"clock",source:f.source))
+        }
+        if f.flags.lowercased().contains("invalid fix") {
+            if invalidFixes[f.source] == nil {
+                invalidFixes[f.source] = info.marks.count
                 info.marks.append(Mark(time:t,title:"Invalid GPS fix",kind:"gap",source:f.source))
-            } else if let i = info.marks.lastIndex(where:{ $0.source == f.source && $0.title == "Invalid GPS fix" && $0.end == nil }) {
-                info.marks[i].end = t
             }
-            lastFlag[f.source] = f.flags
+        } else if let i = invalidFixes.removeValue(forKey:f.source) {
+            info.marks[i].end = max(t,info.marks[i].time)
+        }
+        if !f.missingFields.isEmpty || missingFields[f.source] != nil {
+            var missing = missingFields[f.source] ?? [:]
+            for (field,index) in missing where f.values[field] != nil || f.labels[field] != nil {
+                info.marks[index].end = max(info.marks[index].time,t)
+                missing.removeValue(forKey:field)
+            }
+            for name in f.missingFields where missing[name] == nil {
+                missing[name] = info.marks.count
+                info.marks.append(Mark(time:t,title:"Missing • "+name,kind:"gap",source:f.source,channel:name))
+            }
+            missingFields[f.source] = missing.isEmpty ? nil : missing
         }
         info.duration = max(info.duration,t)
         pending += 1
@@ -202,6 +255,7 @@ final class Archive {
     func flush() throws {
         guard active else { return }
         let start = monotonic()
+        try mergeBins()
         let q = try Statement(db,"INSERT OR REPLACE INTO snapshot VALUES(1,?)")
         q.bind(1,try JSONEncoder().encode(info)); _ = try q.next()
         try sql("COMMIT")
@@ -211,7 +265,7 @@ final class Archive {
     func seal(_ state: String = "Complete") throws {
         guard insert != nil else { throw Problem("Already sealed") }
         try flush(); insert = nil
-        if !spaceWarning {
+        if !spaceWarning && !summarizeLive {
             try sql("""
             INSERT INTO levels SELECT c,1,CAST(t AS INTEGER),min(y),max(y),min(t),max(t)
               FROM readings WHERE y IS NOT NULL GROUP BY c,CAST(t AS INTEGER);
@@ -245,7 +299,7 @@ final class Archive {
         return v
     }
     func gaps(_ c: Channel) -> [Mark] {
-        events.filter { ($0.kind == "gap" || $0.kind == "pause") && ($0.source == c.source || $0.source.isEmpty) }
+        events.filter { ($0.kind == "gap" || $0.kind == "pause") && ($0.source == c.source || $0.source.isEmpty) && ($0.channel == nil || $0.channel == c.name) }
     }
     func current(_ c: Channel, _ t: Double) -> Sample? {
         guard let v = nearest(c,t), !gaps(c).contains(where:{ $0.time <= t && ($0.end ?? .infinity) > t }) else { return nil }
@@ -263,33 +317,46 @@ final class Archive {
             if low.y != high.y { result.append(low.t <= high.t ? high : low) }
             split = false; bucket = -1
         }
+        var lastTime: Double?
+        var holeIndex = 0
         func push(_ t: Double, _ y: Double?) {
+            if let prior = lastTime {
+                while holeIndex < holes.count, holes[holeIndex].time <= t {
+                    if (holes[holeIndex].end ?? .infinity) > prior { drain(); split = true }
+                    holeIndex += 1
+                }
+            }
+            lastTime = t
             guard let y = y, y.isFinite else { drain(); split = true; return }
             let bin = Int(max(0,min(Double(width),(t-range.lowerBound)/span*Double(width))))
             let p = Point(t:t,y:y)
             if bin != bucket {
                 drain()
-                if let prev = result.last, holes.contains(where:{ $0.time <= t && ($0.end ?? $0.time) > prev.t }) { split = true }
                 bucket = bin; low = p; high = p
             } else {
                 if y < low.y { low = p }
                 if y > high.y { high = p }
             }
         }
-        if step > 0 && info.state == "Complete" {
+        func raw(_ l: Double, _ h: Double) throws {
+            let q = try Statement(db,"SELECT t,y FROM readings WHERE c=? AND t BETWEEN ? AND ? ORDER BY t")
+            q.bind(1,Double(c.id)); q.bind(2,l-d); q.bind(3,h-d)
+            while try q.next() { push((q.number(0) ?? 0)+d,q.number(1)) }
+        }
+        if step > 0 && (info.state == "Complete" || info.state == "Recording") {
             let query = try Statement(db,"SELECT first,last,low,high FROM levels WHERE c=? AND step=? AND bin BETWEEN ? AND ? ORDER BY bin")
             query.bind(1,Double(c.id)); query.bind(2,Double(step))
             query.bind(3,floor((range.lowerBound-d)/Double(step))); query.bind(4,floor((range.upperBound-d)/Double(step)))
             while try query.next() {
-                push((query.number(0) ?? 0)+d,query.number(2))
-                push((query.number(1) ?? 0)+d,query.number(3))
+                let l = (query.number(0) ?? 0)+d, h = (query.number(1) ?? 0)+d
+                if l < range.lowerBound || h > range.upperBound || holes.contains(where:{ $0.time >= l && $0.time <= h }) {
+                    try raw(max(l,range.lowerBound),min(h,range.upperBound))
+                } else {
+                    push(l,query.number(2)); push(h,query.number(3))
+                }
             }
         }
-        if bucket < 0 && result.isEmpty {
-            let q = try Statement(db,"SELECT t,y FROM readings WHERE c=? AND t BETWEEN ? AND ? ORDER BY t")
-            q.bind(1,Double(c.id)); q.bind(2,range.lowerBound-d); q.bind(3,range.upperBound-d)
-            while try q.next() { push((q.number(0) ?? 0)+d,q.number(1)) }
-        }
+        if bucket < 0 && result.isEmpty { try raw(range.lowerBound,range.upperBound) }
         drain()
         return result
     }
@@ -300,5 +367,32 @@ final class Archive {
         a.info.duration = 90
         try a.seal()
         return a
+    }
+}
+
+struct Statistics {
+    var count: Int
+    var low, high, mean: Double?
+    var missing: Double
+}
+
+extension Archive {
+    func stats(_ c: Channel,_ range: ClosedRange<Double>) -> Statistics {
+        let d = offset(c)
+        var result = Statistics(count:0,missing:0)
+        var covered = range.lowerBound
+        for hole in gaps(c) {
+            let l = max(covered,hole.time)
+            let r = min(range.upperBound,hole.end ?? info.duration)
+            if r>l { result.missing += r-l; covered = r }
+        }
+        if let s = try? Statement(db,"SELECT count(*),min(y),max(y),avg(y) FROM readings WHERE c=? AND t>=? AND t<?") {
+            s.bind(1,Double(c.id)); s.bind(2,range.lowerBound-d); s.bind(3,range.upperBound-d)
+            if (try? s.next()) == true {
+                result.count = Int(sqlite3_column_int64(s.p,0)); result.low = s.number(1)
+                result.high = s.number(2); result.mean = s.number(3)
+            }
+        }
+        return result
     }
 }
