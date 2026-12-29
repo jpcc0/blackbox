@@ -1,0 +1,39 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blackbox:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and exercise the Mac recorder
+        run: |
+          swift --version
+          xcrun --sdk macosx --show-sdk-version
+          ./scripts/test
+          ./scripts/package
+          (cd dist && shasum -a 256 -c *.sha256)
+
+  collector:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.25.5'
+          cache: false
+      - name: Cross-build for ARM64 and exercise the collector on Linux
+        run: ./collector/test -race
